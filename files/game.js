@@ -677,7 +677,7 @@ function hud() {
   const a = actName(), adv = S.step === 'cath' && S.cs === 'pass' || a === 'pass'; $('hint').hidden = !h || !!(SKILL && SKILL.ok); $('hint').innerHTML = `<span><b>${lookMode ? 'Drag' : 'Drag'}</b> ${lookMode ? 'view' : { level: 'board or chamber', bag: 'bag', aim: 'aim', pass: 'aim', sty: 'stylet', drill: wd().set ? 'drill angle' : 'place' }[a] || 'hand'}</span><span><b>Right-drag</b> view</span><span><b>${adv ? 'Scroll' : 'Shift + scroll'}</b> ${adv ? 'advance' : 'zoom'}</span>${adv ? '<span><b>Shift + scroll</b> zoom</span>' : ''}<span><b>?</b> all keys</span>`;
 }
 let lookMode = false, rep = 0; const xRep = () => rep ? clamp(1 - (rep - tick.t) / 2.5, 0, 1) : 1;
-function go(step) { stopDrill(); G = null; C.down = C.hov = false; S.step = step; look.yaw = look.pitch = 0; eye.az = eye.el = 0; eye.zoom = 1; X.lv = 0; X.end = 0; showPins = false; S.si = 0; brainShape(); stage = S.step + actName() + (wd().set || '') + S.cs + S.si; if (step === 'debrief') { $('panel').classList.remove('shut'); finish(); } apply(); panel(); resize(); }
+function go(step) { stopDrill(); G = null; C.down = C.hov = false; S.step = step; look.yaw = look.pitch = 0; eye.az = eye.el = 0; eye.zoom = 1; X.lv = 0; X.end = 0; showPins = false; S.si = 0; brainShape(); stage = S.step + actName() + (wd().set || '') + S.cs + S.si; if (step === 'debrief') { $('panel').classList.remove('shut'); finish(); } apply(); panel(); resize(); HUB.coach(); }
 function set(k, v) {
   if (k === 'back' || k === 'lat') site()[k] = v; else if (k === 'dep') return advance(v - S.dep), refresh(); else if (k === 'plen') return advance(v - S.plen), refresh(); else if ((k === 'ml' || k === 'ap') && S.dep >= 1) return; else S[k] = v;  told = 0; apply(); refresh();
 }
@@ -699,6 +699,7 @@ $('panel').addEventListener('click', e => {
 $('fold').onclick = () => { $('panel').classList.toggle('shut'); $('fold').setAttribute('aria-expanded', !$('panel').classList.contains('shut')); $('fold').textContent = $('panel').classList.contains('shut') ? 'Show steps' : 'Hide'; resize(); };
 $('views').addEventListener('click', e => { const t = e.target.closest('button'); if (!t) return; if (t.dataset.v) viewpoint(t.dataset.v); else if (t.dataset.lv2) seeThrough(+t.dataset.lv2); else if (t.id === 'lookB') { lookMode = !lookMode; hud(); } else if (t.id === 'pinB') { showPins = !showPins; pins.visible = showPins; hud(); } else if (t.id === 'handB') { hideHands = !hideHands; C.moved = true; hud(); } });
 $('bigger').onclick = () => $('cuts').classList.toggle('big');
+$('helpB').onclick = () => HUB.coach(true);
 $('exit').onclick = () => HUB.open('case', SKILL ? null : CASE.id);
 let hold = 0; const holdOn = e => { if (e.target.id === 'drillB') startDrill(); if (e.target.id === 'fwd') hold = 1; }, holdOff = () => { if (!G) stopDrill(); hold = 0; };
 $('panel').addEventListener('pointerdown', holdOn); addEventListener('pointerup', holdOff); addEventListener('pointercancel', holdOff); addEventListener('blur', () => { holdOff(); release(); });
