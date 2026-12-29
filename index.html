@@ -208,12 +208,12 @@ const CAM = (() => {
     if (Math.abs(f.gv) > .15) f.gt = f.gt || now; else f.gt = 0; api.shift = !!f.gt && now - f.gt < 400;
     api.seen = now; const c = api.cal, on = gap < mix(c.shut, c.open, .3), off = gap > mix(c.shut, c.open, .5);
     if (off) api.armed = true; const want = api.pinch ? !off : on && api.armed; votes = want !== api.pinch ? votes + 1 : 0; if (votes >= 2) { api.pinch = want; votes = 0; }
-    api.hand = { x: f.x, y: f.y, size, gap }; hist.push([now, f.x, f.y, size]); if (!api.center && last && !setup.step && now - last.t < 9e5 && hist.length >= 3 && hyp(f.x - last.c[0], f.y - last.c[1]) < 1.2 * last.c[2] && Math.abs(Math.log(size / last.c[2])) < .3) api.center = last.c; if (api.center && !setup.step) last = { c: api.center, t: now }; if (setup.step === 'dot') setup.path.push([now, raw[0], raw[1]]); while (hist[0][0] < now - 1100) hist.shift(); after(r, also);
+    api.hand = { x: f.x, y: f.y, size, gap }; hist.push([now, f.x, f.y, size]); if (!api.center && last && !setup.step && now - last.t < 9e5 && hist.length >= 3 && hyp(f.x - last.c[0], f.y - last.c[1]) < 1.2 * last.c[2] && Math.abs(Math.log(size / last.c[2])) < .3) api.center = last.c; if (api.center && !setup.step) last = { c: api.center, t: now }; if (setup.step === 'dot') setup.path.push([now, raw[0], raw[1]]); while (hist.length > 5 && hist[0][0] < now - 1100) hist.shift(); after(r, also);
   }
   api.disarm = () => { api.pinch = api.armed = false; votes = 0; }; // the fingers must open before the next press
   let last = null;                // the resting place from a moment ago, so that the next lesson starts at once
   function lose() { api.hand = null; api.shift = false; api.pinch = api.armed = false; f = null; hist = []; votes = 0; }
-  const recent = () => hist.filter(h => h[0] >= hist[hist.length - 1][0] - 400), still = () => { if (!api.hand) return false; const L = recent(), r = k => Math.max(...L.map(h => h[k])) - Math.min(...L.map(h => h[k])); return L.length >= 5 && L[L.length - 1][0] - L[0][0] > 300 && r(1) < .12 * api.hand.size && r(2) < .12 * api.hand.size; };
+  /* The last 0.4 s, or the last 5 results on a slow computer. */ const recent = () => hist.filter((h, i) => i >= hist.length - 5 || h[0] >= hist[hist.length - 1][0] - 400), still = () => { if (!api.hand) return false; const L = recent(), r = k => Math.max(...L.map(h => h[k])) - Math.min(...L.map(h => h[k])); return L.length >= 5 && L[L.length - 1][0] - L[0][0] > 300 && r(1) < .12 * api.hand.size && r(2) < .12 * api.hand.size; };
   const setCenter = () => { const L = recent(), m = k => L.map(h => h[k]).sort((a, b) => a - b)[L.length >> 1]; api.center = [m(1), m(2), m(3)]; };
   /* Where the hand is, in palm lengths from its resting place. */
   api.at = () => api.hand && api.center && [(api.hand.x - api.center[0]) / api.center[2], (api.hand.y - api.center[1]) / api.center[2]];
