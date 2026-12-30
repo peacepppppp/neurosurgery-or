@@ -607,7 +607,7 @@ let ghosts = null, ghostOn = false; function clearHand(on) {
 /* ---------- 14b. Webcam hand: one more way to move the same cursor. It works in every lesson and operation, up to the debrief. Buttons and choices use the mouse ---------- */
 const CAM = HUB.cam, camLesson = () => running && !(SKILL && SKILL.ok) && !['start', 'debrief'].includes(S.step), camUse = () => pref.ctl === 'cam' && camLesson(), camOn = () => camUse() && CAM.live;
 // Moving the hand by one palm length (about 9 cm) moves the tool this far, in metres. Fine work gets a smaller number, because a webcam is not exact
-const CAMREACH = { drill: .022, dust: .03, dura: .017, tunnel: .06, stitch: .032, wash: .045, mark2: .06 }, CAMFAR = .042;
+const CAMREACH = { drill: .022, dust: .03, dura: .017, tunnel: .06, stitch: .032, wash: .045, mark2: .06 }, CAMFAR = .034;
 const CAMTILT = 126, CAMAIM = 112, CAMPULL = 200; // the same for turning the drill, aiming the catheter and pulling the stylet, in pixels of mouse drag: 18 degrees, 14 degrees, most of the stylet
 const CAMPUSH = 4, CAMFAST = 4;    // catheter and subdural drain: cm for each palm length, and the fastest it can go in, in cm a second
 const CAMLAY = 300, CAMLIFT = 200, CAMTURN = 260, CAMCT = 60, CAMZOOM = 2.2; // laying the drain, raising a board or bag and turning the view, in pixels; scan slices; and how strongly a nearer hand zooms
@@ -630,7 +630,7 @@ const camWay = ([x, y]) => [abs(y) > .38 ? y < 0 ? 'up' : 'down' : '', abs(x) > 
 // Closing the fingers nudges the hand a little. So a pinch uses the angle from just before the fingers began to close.
 function camKeep(o, a, b) { camPast.push([tick.t, o[a], o[b]]); while (camPast.length > 1 && tick.t - camPast[1][0] >= .2) camPast.shift(); }
 function camBack(o, a, b) { if (camPast.length && tick.t - camPast[0][0] < .4) [, o[a], o[b]] = camPast[0]; camPast = []; }
-/* Slow means precise: a slow hand moves the tool about half as far as a fast one. That leaves the tool a little behind the hand, and a quick move with open fingers closes the gap again. */
+/* The tool moves the same distance for a slow and a fast hand, so it never slides or catches up in the middle of a move. Steadiness comes from the leash in src/webcam.js. Holding still while the fingers move can leave a small gap, and a quick move with open fingers closes it. */
 /* Pinch and move turns what you look at, as if you hold it. A hand that comes nearer zooms in, after a small dead zone, so that turning alone does not zoom. */
 function camTurn(dx, dy, dt, z, size) {
   if (S.step === 'room') { look.yaw -= dx * CAMTURN * .0042; look.pitch = clamp(look.pitch + dy * CAMTURN * .0036, -1, 1.1); return CAM.say('Looking around'); }
@@ -660,7 +660,8 @@ function camNurse(dt, h) {
   const b = $('go'); if ($('mine')) camAsk = 'Nurse: which one? Choose with the mouse'; else if (S.step === 'wash' && !S.temp) camAsk = 'Nurse: which fluid? Choose with the mouse'; else if (!b || b.disabled) camAsk = 'Nurse: this step is not finished yet'; else { b.click(); camN = 1.2; camAsk = `Nurse: ${NURSE[actName()] || 'ready'}`; } CAM.say(camAsk); return true;
 }
 let camNat = [0, 0];
-const CAMSLOW = .45, CAMCUT = .6, camEase = v => { const k = clamp((v - .2) / .8, 0, 1); return k * k * (3 - 2 * k); };
+let camAge = 0, camSeen = 0; // the time since the last camera picture. Between two pictures a moving hand is carried on at its speed
+const camEase = v => { const k = clamp((v - .2) / .8, 0, 1); return k * k * (3 - 2 * k); };
 function camTick(dt) {
   if (camUse() !== camWant || camOn() !== camWas) camSync(); if (!camOn()) return;
   if (document.querySelector('dialog[open]')) return camLetGo(); if (!mode && tick.t - mouseT >= .8 && camSecond(dt)) return; const h = CAM.at();
@@ -668,7 +669,7 @@ function camTick(dt) {
   if (!h) { camLetGo(); return CAM.say('Hand lost. The tool is paused'); }
   if (G) { camDown = false; camP = camH = camT = camZ = null; camV = 0; camPast = []; CAM.disarm(); return CAM.say('The game is guiding your hand'); } if (mode || tick.t - mouseT < .8) { if (!mode) camLetGo(); return CAM.say('Mouse in use'); }
   if (camNurse(dt, h)) return;
-  const a = actName(), gain = pref.camGain || 1, k = 1 - Math.exp(-dt * 24), old = camH || h; camH = [mix(old[0], h[0], k), mix(old[1], h[1], k)]; let mx = camH[0] - old[0], my = camH[1] - old[1]; const far = hypot(mx, my); camV = mix(camV, far / max(dt, .004), 1 - Math.exp(-dt * 8)); const ease = camEase(camV), slow = camDown ? CAMCUT : CAMSLOW, g = CAM.shift ? 0 : slow + (1 - slow) * ease; mx *= g; my *= g; // nothing moves while the fingers open or close
+  const a = actName(), gain = pref.camGain || 1, k = 1 - Math.exp(-dt * 30), old = camH || h; camAge = CAM.seen === camSeen ? camAge + dt : 0; camSeen = CAM.seen; { const w = min((camAge + CAM.lag) * .5, .05) * camEase(hypot(...CAM.vel)); h[0] += CAM.vel[0] * w; h[1] += CAM.vel[1] * w; } camH = [mix(old[0], h[0], k), mix(old[1], h[1], k)]; let mx = camH[0] - old[0], my = camH[1] - old[1]; const far = hypot(mx, my); camV = mix(camV, far / max(dt, .004), 1 - Math.exp(-dt * 8)); const ease = camEase(camV), g = CAM.shift ? 0 : 1; mx *= g; my *= g; // nothing moves while the fingers open or close
   const dx = mx * gain, dy = my * gain, edge = CAM.pinch && !camDown, open = !CAM.pinch && camDown;
   if (!a || !free()) { camP = camT = null; camPast = []; return camLook(dx, dy, dt, edge, open); } if (camZ) { camZ = null; camDown = false; CAM.disarm(); } if (edge) S.cam = 1; // the result says that the webcam was used
   // Turning and pushing use how the hand moves, not where it is, so nothing jumps and a resting hand changes nothing
@@ -989,7 +990,7 @@ function blackCheck() {
   if (top > 0 || pref.q === 'low') return false; const o = ['low', 'medium', 'high', 'ultra'], was = pref.q; pref.q = o[max(0, o.indexOf(was) - 1)]; console.warn(`black picture on ${was}, now using ${pref.q}`); quality(); apply(); return true;
 }
 /* Automatic graphics: start with the best level the graphics card is likely to run, then step down until it is smooth. */
-let slow = 0, calmT = 0; function speed(f) { if (tick.t - calmT < 3) return; slow = f < 30 && pref.q !== 'low' ? slow + 1 : 0; if (slow >= 3) { slow = 0; calmT = tick.t; if (pref.auto) lighter(); else if (f < 20 && !pref.keep) $('slow').hidden = false; } }
+let slow = 0, calmT = 0; function speed(f) { if (tick.t - calmT < 3) return; const late = pref.auto && camOn() && CAM.lag > .1 && ['high', 'ultra'].includes(pref.q); /* the hand tracker also needs the graphics card */ slow = f < 30 && pref.q !== 'low' || late ? slow + 1 : 0; if (slow >= 3) { slow = 0; calmT = tick.t; if (pref.auto) lighter(); else if (f < 20 && !pref.keep) $('slow').hidden = false; } }
 function lighter() { const o = ['low', 'medium', 'high', 'ultra']; pref.q = o[max(0, o.indexOf(pref.q) - 1)]; save(); quality(); apply(); }
 function guess() { try { const c = gl.getContext(), x = c.getExtension('WEBGL_debug_renderer_info'), n = x ? c.getParameter(x.UNMASKED_RENDERER_WEBGL) : ''; return /swiftshader|llvmpipe|software|basic render/i.test(n) ? 'low' : /intel|uhd|iris|mali|adreno|vega 3|vega 8/i.test(n) ? 'medium' : 'ultra'; } catch (e) { return 'high'; } }
 $('lighter').onclick = () => { lighter(); $('slow').hidden = true; }; $('keepQ').onclick = () => { pref.keep = 1; save(); $('slow').hidden = true; };

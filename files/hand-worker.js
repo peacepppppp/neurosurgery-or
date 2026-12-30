@@ -260,6 +260,6 @@ onmessage = async e => {
   } else if (m.hands) finder.setOptions({ numHands: m.hands });
   else if (m.frame) {
     let r = null; const t0 = performance.now(); try { r = finder.detectForVideo(m.frame, m.t); } catch (x) { console.warn(x); } m.frame.close();
-    const flat = p => [p.x, p.y, p.z]; postMessage({ hands: r ? r.landmarks.map((l, i) => ({ lm: l.map(flat), wl: r.worldLandmarks[i].map(flat), side: r.handedness[i][0].categoryName })) : [], ms: performance.now() - t0 });
+    const flat = p => [p.x, p.y, p.z]; postMessage({ hands: r ? r.landmarks.map((l, i) => ({ lm: l.map(flat), wl: r.worldLandmarks[i].map(flat), side: r.handedness[i][0].categoryName })) : [], ms: performance.now() - t0, t: m.t });
   }
 };

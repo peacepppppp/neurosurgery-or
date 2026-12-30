@@ -176,7 +176,9 @@ const CAM = (() => {
   const api = {
     live: false, hand: null, second: null, palm: false, pinch: false, armed: false, center: null, seen: 0, error: '', ms: 0,
     cal: { open: .08, shut: .02 },  // thumb to index finger, in metres. These fit most hands. The tuning measures them
-    tune: [1.1, 1.6],               // smoothing: how much at rest, and how fast it lets go when the hand moves. The tuning finds the best pair
+    tune: [2.5, 6],                 // smoothing: how much at rest, and how fast it lets go when the hand moves. The tuning finds the best pair
+    vel: [0, 0],                    // how fast the hand moves, in palm lengths a second, to fill the time until the next camera picture
+    lag: 0,                         // seconds from the camera picture to its result
     shift: false,                   // the fingers are opening or closing right now
     onchange: null
   };
@@ -184,9 +186,14 @@ const CAM = (() => {
   const d3 = (a, b) => hyp(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
   /* The "one euro" filter: steady when the hand is slow, quick when it is fast. o is the state, q the new point. */
   function smooth(o, q, now, unit, [rest, quick]) {
-    const dt = Math.min(.2, Math.max(.008, (now - o.t) / 1000)), v = hyp(q[0] - o.raw[0], q[1] - o.raw[1]) / unit / dt, a = c => 1 / (1 + 1 / (2 * Math.PI * c * dt)); o.v = mix(o.v, v, a(1)); const k = a(rest + quick * o.v); o.x = mix(o.x, q[0], k); o.y = mix(o.y, q[1], k); o.raw = q; o.t = now; return o;
+    const dt = Math.min(.2, Math.max(.008, (now - o.t) / 1000)), a = c => 1 / (1 + 1 / (2 * Math.PI * c * dt)); o.sx = mix(o.sx, (q[0] - o.raw[0]) / unit / dt, a(2)); o.sy = mix(o.sy, (q[1] - o.raw[1]) / unit / dt, a(2)); o.v = hyp(o.sx, o.sy); /* with a direction, so that shaking cancels out */ const k = a(rest + quick * o.v); o.x = mix(o.x, q[0], k); o.y = mix(o.y, q[1], k); o.raw = q; o.t = now; return o;
   }
-  const fresh = (q, now) => ({ raw: q, x: q[0], y: q[1], v: 0, t: now, gap: 0, gv: 0, gt: 0 });
+  const fresh = (q, now) => ({ raw: q, x: q[0], y: q[1], v: 0, sx: 0, sy: 0, t: now, gap: 0, gv: 0, gt: 0, hx: q[0], hy: q[1], vx: 0, vy: 0, shake: .015, p1: null, p2: null });
+  /* The leash: the tool stays completely still until the hand has really moved, then follows at this small distance. It steadies the hand without making the tool late. */
+  const LEASH = [.012, .035];     // palm lengths, 0.4 to 1.2 mm at the scalp. A hand that shakes more gets a longer leash
+  function leash(o, unit, dt) {
+    if (o.p2 && o.v < .5) o.shake = mix(o.shake, hyp(o.raw[0] - 2 * o.p1[0] + o.p2[0], o.raw[1] - 2 * o.p1[1] + o.p2[1]) / unit, .06); o.p2 = o.p1; o.p1 = o.raw; // the shake is what is not smooth movement
+    const L = Math.min(LEASH[1], Math.max(LEASH[0], o.shake * .8)) * unit, dx = o.x - o.hx, dy = o.y - o.hy, d = hyp(dx, dy), k = d > L ? 1 - L / d : 0; o.hx += dx * k; o.hy += dy * k; const a = 1 - Math.exp(-dt / .05); o.vx = mix(o.vx, dx * k / unit / dt, a); o.vy = mix(o.vy, dy * k / unit / dt, a); }
   /* The signs. Measured on 500 test photos of hands: the fist was never seen in an open hand or a V sign, and the palm sign was seen only in the one photo that shows it. */
   const TIPS = [8, 12, 16, 20], long = r => TIPS.map(i => d3(r.wl[i], r.wl[0]) / Math.max(1e-6, d3(r.wl[i - 2], r.wl[0]))), spot = r => { const P = r.lm.map(p => [(1 - p[0]) * wide, p[1]]), m = k => (P[0][k] + P[5][k] + P[9][k] + P[17][k]) / 4; return { P, raw: [m(0), m(1)], size: Math.max(hyp(P[0][0] - P[9][0], P[0][1] - P[9][1]), 1.25 * hyp(P[5][0] - P[17][0], P[5][1] - P[17][1])) }; };
   // An open hand held out to the camera with the palm up: the camera sees the palm, and the fingers point down in the picture
@@ -209,15 +216,15 @@ const CAM = (() => {
     api.palm = !!r && !!store.camNurse && palmUp(r); if (!r) { if (now - api.seen > LOST) lose(); return after(null, also); }
     const P = r.lm.map(p => [(1 - p[0]) * wide, p[1]]), mid = k => (P[0][k] + P[5][k] + P[9][k] + P[17][k]) / 4, size = Math.max(hyp(P[0][0] - P[9][0], P[0][1] - P[9][1]), 1.25 * hyp(P[5][0] - P[17][0], P[5][1] - P[17][1])), gap = d3(r.wl[4], r.wl[8]), raw = [mid(0), mid(1)], unit = api.center ? api.center[2] : size;
     if (f && now - api.seen < LOST && hyp(raw[0] - f.raw[0], raw[1] - f.raw[1]) > JUMP * unit && ++leap < 4) return after(r, also); if (leap >= 4) lose(); leap = 0;
-    if (!f) { f = fresh(raw, now); f.gap = gap; } else { const dt = Math.max(.008, (now - f.t) / 1000); f.gv = mix(f.gv, (gap - f.gap) / dt, .5); f.gap = gap; smooth(f, raw, now, unit, api.tune); }
-    if (Math.abs(f.gv) > .15) f.gt = f.gt || now; else f.gt = 0; api.shift = !!f.gt && now - f.gt < 400;
+    if (!f) { f = fresh(raw, now); f.gap = gap; } else { const dt = Math.max(.008, (now - f.t) / 1000); f.gv = mix(f.gv, (gap - f.gap) / dt, .5); f.gap = gap; smooth(f, raw, now, unit, api.tune); leash(f, unit, dt); }
+    if (Math.abs(f.gv) > .22 && (api.pinch || gap < api.cal.open * .95)) f.gt = f.gt || now; else f.gt = 0; api.shift = !!f.gt && now - f.gt < 400;
     api.seen = now; const c = api.cal, on = gap < mix(c.shut, c.open, .3), off = gap > mix(c.shut, c.open, .5);
     if (off) api.armed = true; const want = api.pinch ? !off : on && api.armed; votes = want !== api.pinch ? votes + 1 : 0; if (votes >= 2) { api.pinch = want; votes = 0; }
-    api.hand = { x: f.x, y: f.y, size, gap }; hist.push([now, f.x, f.y, size]); if (!api.center && last && !setup.step && now - last.t < 9e5 && hist.length >= 3 && hyp(f.x - last.c[0], f.y - last.c[1]) < 1.2 * last.c[2] && Math.abs(Math.log(size / last.c[2])) < .3) api.center = last.c; if (api.center && !setup.step) last = { c: api.center, t: now }; if (setup.step === 'dot') setup.path.push([now, raw[0], raw[1]]); while (hist.length > 5 && hist[0][0] < now - 1100) hist.shift(); after(r, also);
+    api.hand = { x: f.hx, y: f.hy, size, gap }; api.vel = [f.vx, f.vy]; hist.push([now, f.x, f.y, size]); if (!api.center && last && !setup.step && now - last.t < 9e5 && hist.length >= 3 && hyp(f.x - last.c[0], f.y - last.c[1]) < 1.2 * last.c[2] && Math.abs(Math.log(size / last.c[2])) < .3) api.center = last.c; if (api.center && !setup.step) last = { c: api.center, t: now }; if (setup.step === 'dot') setup.path.push([now, raw[0], raw[1]]); while (hist.length > 5 && hist[0][0] < now - 1100) hist.shift(); after(r, also);
   }
   api.disarm = () => { api.pinch = api.armed = false; votes = 0; }; // the fingers must open before the next press
   let last = null;                // the resting place from a moment ago, so that the next lesson starts at once
-  function lose() { api.hand = null; api.shift = false; api.pinch = api.armed = false; f = null; hist = []; votes = 0; }
+  function lose() { api.hand = null; api.vel = [0, 0]; api.shift = false; api.pinch = api.armed = false; f = null; hist = []; votes = 0; }
   /* The last 0.4 s, or the last 5 results on a slow computer. */ const recent = () => hist.filter((h, i) => i >= hist.length - 5 || h[0] >= hist[hist.length - 1][0] - 400), still = () => { if (!api.hand) return false; const L = recent(), r = k => Math.max(...L.map(h => h[k])) - Math.min(...L.map(h => h[k])); return L.length >= 5 && L[L.length - 1][0] - L[0][0] > 300 && r(1) < .12 * api.hand.size && r(2) < .12 * api.hand.size; };
   const setCenter = () => { const L = recent(), m = k => L.map(h => h[k]).sort((a, b) => a - b)[L.length >> 1]; api.center = [m(1), m(2), m(3)]; };
   /* Where the hand is, in palm lengths from its resting place. */
@@ -235,7 +242,7 @@ const CAM = (() => {
   let edge = ''; const nearEdge = () => { const a = api.hand; return !a ? '' : a.x < .1 * wide ? 'right' : a.x > .9 * wide ? 'left' : a.y < .1 ? 'down' : a.y > .9 ? 'up' : ''; };
   /* Starting and stopping */
   async function track() { // loads the tracker once, only when it is needed
-    if (!ready) ready = (async () => { const [code, wasm, model] = await handFiles(); worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))); await new Promise((ok, no) => { worker.onerror = e => no(new Error(e.message)); worker.onmessage = e => { const m = e.data; if (m.ready) ok(); else if (m.error) no(new Error(m.error)); else { busy = false; api.ms = m.ms; if (api.live) see(m.hands); } }; worker.postMessage({ wasm, model }, [wasm, model]); }); })().catch(e => { ready = null; if (worker) worker.terminate(); worker = null; e.files = true; throw e; });
+    if (!ready) ready = (async () => { const [code, wasm, model] = await handFiles(); worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))); await new Promise((ok, no) => { worker.onerror = e => no(new Error(e.message)); worker.onmessage = e => { const m = e.data; if (m.ready) ok(); else if (m.error) no(new Error(m.error)); else { busy = false; api.ms = m.ms; if (late) { const go = late; late = null; go(); } api.lag = Math.min(.15, (performance.now() - m.t) / 1000); if (api.live) see(m.hands, m.t); } }; worker.postMessage({ wasm, model }, [wasm, model]); }); })().catch(e => { ready = null; if (worker) worker.terminate(); worker = null; e.files = true; throw e; });
     return ready;
   }
   api.hands = () => { two = null; api.second = null; sideV = alone = 0; if (worker) worker.postMessage({ hands: store.cam2 ? 2 : 1 }); }; // looking for a second hand costs time, so it is off unless chosen
@@ -250,11 +257,13 @@ const CAM = (() => {
       s.getVideoTracks()[0].onended = () => { if (stream === s) { off(); api.error = 'The camera stopped. The mouse still works.'; show(); } }; opening = 0; api.live = true; api.seen = performance.now(); loop(me); show(); return true;
     } catch (e) { console.warn('Webcam hand', e); if (s) s.getTracks().forEach(t => t.stop()); if (me === run) { off(); api.error = WHY(e); show(); } return false; }
   };
+  let late = null; // a newer picture came while the tracker was busy: it is read at once when the tracker is free
+  function shoot(me) { if (me !== run || !api.live || !video) return; busy = true; const t = performance.now(); createImageBitmap(video).then(b => worker.postMessage({ frame: b, t }, [b]), () => { busy = false; }); }
   function loop(me) { // one picture at a time. A slow computer skips pictures instead of falling behind
     if (me !== run || !api.live) return; const next = () => video.requestVideoFrameCallback ? video.requestVideoFrameCallback(() => loop(me)) : setTimeout(() => loop(me), 33); next();
-    if (busy || document.hidden || video.readyState < 2) return; busy = true; createImageBitmap(video).then(b => worker.postMessage({ frame: b, t: performance.now() }, [b]), () => { busy = false; });
+    if (document.hidden || video.readyState < 2) return; if (busy) { late = () => shoot(me); return; } shoot(me);
   }
-  function off() { run++; opening = 0; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; if (video) video.srcObject = null; video = null; busy = false; api.live = false; api.center = null; two = null; api.second = null; api.palm = false; sideV = alone = 0; lose(); }
+  function off() { run++; opening = 0; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; if (video) video.srcObject = null; video = null; busy = false; late = null; api.live = false; api.center = null; two = null; api.second = null; api.palm = false; sideV = alone = 0; lose(); }
   api.stop = () => { off(); api.error = ''; show(); };
   /* The small picture during the lesson */
   let wanted = false, store = {}, keep = () => { }, mouse = () => { }, lesson = () => { };
@@ -277,7 +286,7 @@ const CAM = (() => {
         if (!this.down && h.gap < Math.min(.035, this.hi * .5)) { this.down = true; this.min = h.gap; } else if (this.down) { this.min = Math.min(this.min, h.gap); if (h.gap > this.hi * .62) { this.down = false; this.lo = this.n ? Math.max(this.lo, this.min) : this.min; if (++this.n >= 2) { api.cal = store.camCal = { open: +Math.min(.11, this.hi).toFixed(4), shut: +this.lo.toFixed(4) }; keep(); this.path = []; this.used = 0; this.tick0 = 0; this.step = 'dot'; this.show(); } } }
       } else if (this.step === 'dot') {
         const now = api.seen; if (!h) { this.tick0 = 0; return S('I cannot see your hand. Move it into the picture.'); } if (this.tick0) this.used += Math.min(200, now - this.tick0); this.tick0 = now; S(`${Math.max(0, Math.ceil((DOT - this.used) / 1000))} seconds left`);
-        if (this.used >= DOT) { const b = fit(this.path, this.c[2]); if (b) { api.tune = b.tune; store.camTune = { tune: b.tune, shake: b.shake, t: Date.now() }; keep(); } this.found = b; this.step = 'done'; this.show(); }
+        if (this.used >= DOT) { const b = fit(this.path, this.c[2]); if (b) { api.tune = b.tune; store.camTune = { v: 2, tune: b.tune, shake: b.shake, t: Date.now() }; keep(); } this.found = b; this.step = 'done'; this.show(); }
       } else if (this.step === 'ready' || this.step === 'done') S(!h ? 'I cannot see your hand.' : api.pinch ? 'Pinching: the tool is pressed.' : 'Open: the tool only moves.');
     },
     show() {
@@ -290,12 +299,12 @@ const CAM = (() => {
   };
   /* Finds the smoothing for this hand. A short curve is fitted around every moment to find where the person meant to go. What is left over is the shake.
      At rest: the lightest smoothing that holds this shake below STILL. Moving: the setting that stays closest to the meant path, with neither shake nor delay. */
-  const STILL = .005;             // palm lengths, about 0.2 mm at the tip of the scalpel
+  const STILL = .008;             // palm lengths. The leash takes away what is left
   function fit(P, unit) {
     if (P.length < 80) return null; const rms = L => Math.sqrt(L.reduce((a, b) => a + b * b, 0) / L.length) / unit;
     const curve = (p, k) => { let s = [0, 0, 0, 0, 0], q = [0, 0, 0]; for (const z of P) { const d = (z[0] - p[0]) / 1000; if (Math.abs(d) > .3) continue; for (let i = 0; i < 5; i++) s[i] += d ** i; for (let i = 0; i < 3; i++) q[i] += d ** i * z[k]; } const D = s[0] * (s[2] * s[4] - s[3] ** 2) - s[1] * (s[1] * s[4] - s[2] * s[3]) + s[2] * (s[1] * s[3] - s[2] ** 2); return Math.abs(D) < 1e-12 ? q[0] / s[0] : (q[0] * (s[2] * s[4] - s[3] ** 2) - s[1] * (q[1] * s[4] - q[2] * s[3]) + s[2] * (q[1] * s[3] - q[2] * s[2])) / D; };
     const meant = P.map(p => [curve(p, 1), curve(p, 2)]), left = P.map((p, i) => [p[0], p[1] - meant[i][0], p[2] - meant[i][1]]), run = (L, goal, tune) => { const o = fresh([L[0][1], L[0][2]], L[0][0]); return rms(L.slice(1).map((p, i) => { smooth(o, [p[1], p[2]], p[0], unit, tune); return i < 15 ? 0 : hyp(o.x - goal(i + 1)[0], o.y - goal(i + 1)[1]); })); };
-    let best = null; for (const rest of [2, 1.6, 1.3, 1.1, .8, .6]) { for (const quick of [.4, .8, 1.6, 2.8]) { const hold = run(left, () => [0, 0], [rest, quick]), e = run(P, i => meant[i], [rest, quick]) + (hold > STILL ? 1 + 8 * hold : 0); if (!best || e < best.e) best = { e, tune: [rest, quick] }; } if (best.e < 1) break; }
+    let best = null; for (const rest of [2.5, 2, 1.5, 1.1, .8, .6]) { for (const quick of [1.6, 3, 6, 10]) { const hold = run(left, () => [0, 0], [rest, quick]), e = run(P, i => meant[i], [rest, quick]) + (hold > STILL ? 1 + 8 * hold : 0); if (!best || e < best.e) best = { e, tune: [rest, quick] }; } if (best.e < 1) break; }
     best.shake = +rms(left.map(p => hyp(p[1], p[2]))).toFixed(4); return best;
   }
   api.fit = fit;
@@ -304,11 +313,11 @@ const CAM = (() => {
   $('camN').onclick = () => $('camD').close(setup.step === 'ask' ? 'mouse' : 'close');
   $('camD').addEventListener('close', () => { const v = $('camD').returnValue, ask = setup.step === 'ask'; setup.step = ''; $('camD').returnValue = ''; if (ask && v !== 'go') mouse(); if (!wanted) api.stop(); show(); });
   api.setup = (l, tune) => setup.open(l, tune); api.feed = feed; api.see = see; api.debug = v => { api.live = v; }; api.step = () => setup.step;
-  api.reset = () => { delete store.camCal; delete store.camTune; delete store.camGain; api.cal = { open: .08, shut: .02 }; api.tune = [1.1, 1.6]; api.center = last = null; hist = []; keep(); };
+  api.reset = () => { delete store.camCal; delete store.camTune; delete store.camGain; api.cal = { open: .08, shut: .02 }; api.tune = [2.5, 6]; api.center = last = null; hist = []; keep(); };
   api.about = () => store.camTune ? `Tuned to your hand on ${new Date(store.camTune.t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}.` : store.camCal ? 'Your pinch is saved. The smoothing is standard.' : 'Standard settings.';
   /* pref: the saved settings. done: saves them. toMouse: goes back to the mouse. play: opens the scalpel lesson */
   api.init = (pref, done, toMouse, play) => {
-    store = pref; keep = done; mouse = toMouse; lesson = play; const num = v => Number.isFinite(v) && v > 0; if (pref.camCal && num(pref.camCal.shut) && pref.camCal.open > pref.camCal.shut) api.cal = pref.camCal; else delete pref.camCal; if (pref.camTune && Array.isArray(pref.camTune.tune) && pref.camTune.tune.length === 2 && pref.camTune.tune.every(num)) api.tune = pref.camTune.tune; else delete pref.camTune;
+    store = pref; keep = done; mouse = toMouse; lesson = play; const num = v => Number.isFinite(v) && v > 0; if (pref.camCal && num(pref.camCal.shut) && pref.camCal.open > pref.camCal.shut) api.cal = pref.camCal; else delete pref.camCal; if (pref.camTune && Array.isArray(pref.camTune.tune) && pref.camTune.tune.length === 2 && pref.camTune.tune.every(num)) api.tune = pref.camTune.v ? pref.camTune.tune : [Math.max(1.1, pref.camTune.tune[0]), Math.max(3, pref.camTune.tune[1] * 3)]; else delete pref.camTune;
     let t = 0; try { t = +localStorage.getItem(MARK); } catch (e) { } mark(0); if (pref.ctl === 'cam' && t && Date.now() - t < 180000) setup.open(false, false); // the preview page reloads itself after the camera is allowed, so the window opens again
   };
   return api;
